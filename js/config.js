@@ -2,5 +2,5 @@
 //   https://maxmode-api.YOUR-SUBDOMAIN.workers.dev
 // No secrets belong in this file - it is public.
 window.SITE_CONFIG = {
-  API_URL: 'YOUR_WORKER_URL'
+  API_URL: 'https://maxmode-api.gamingplant58.workers.dev'
 };
