@@ -1,7 +1,8 @@
 (() => {
 'use strict';
 const cfg = window.SITE_CONFIG || {};
-const configured = cfg.SUPABASE_URL && !String(cfg.SUPABASE_URL).includes('YOUR_');
+const API = String(cfg.API_URL || '').replace(/\/$/, '');
+const configured = API && !API.includes('YOUR_');
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeUrl = u => (/^(https?:\/\/|images\/)/i.test(u || '') ? u : '');
@@ -14,7 +15,9 @@ const S = {
   modes: [], packs: [], packModes: [], changelog: [], titles: [], userTitles: [], completions: [], profiles: [],
   adminTab: 'modes', editMode: null, editPack: null, clDraft: null
 };
-let sb;
+let ready = false;
+let token = null;
+try { token = localStorage.getItem('mm_token'); } catch (_) {}
 
 /* ---------------- helpers ---------------- */
 function toast(msg) {
@@ -32,34 +35,31 @@ const thumb = (u, cls = '') => safeUrl(u) ? `<img class="thumb ${cls}" src="${es
 const avatar = p => p?.avatar_url ? `<img src="${esc(safeUrl(p.avatar_url))}" alt="">` : '';
 const rngBar = n => `<span class="rng" title="RNG ${n}/10"><span style="width:${n * 10}%"></span></span> ${n}/10`;
 
-/* ---------------- data ---------------- */
-async function loadProfile() {
-  S.profile = null;
-  if (!S.user) return;
-  const { data } = await sb.from('profiles').select('*').eq('id', S.user.id).maybeSingle();
-  S.profile = data;
+/* ---------------- data (Cloudflare Worker API: D1 + R2) ---------------- */
+async function api(path, opts = {}) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  let body;
+  if (opts.body !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(opts.body); }
+  const r = await fetch(API + path, { method: opts.method || 'GET', headers, body });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
 }
 async function loadData() {
-  const q = (t, o) => { let r = sb.from(t).select('*'); if (o) r = r.order(o.c, { ascending: o.asc ?? true }); return r; };
-  const [s, m, p, pm, c, t, ut, co, pr] = await Promise.all([
-    sb.from('site_settings').select('*').eq('id', 1).maybeSingle(),
-    q('maxmodes', { c: 'position' }), q('packs', { c: 'created_at' }), q('pack_modes'),
-    q('changelog', { c: 'created_at', asc: false }), q('titles', { c: 'name' }), q('user_titles'),
-    q('completions', { c: 'created_at', asc: false }), q('profiles', { c: 'created_at' })
-  ]);
-  if (s.data) S.settings = s.data;
-  S.modes = m.data || []; S.packs = p.data || []; S.packModes = pm.data || [];
-  S.changelog = c.data || []; S.titles = t.data || []; S.userTitles = ut.data || [];
-  S.completions = co.data || []; S.profiles = pr.data || [];
-  const err = [s, m, p, pm, c, t, ut, co, pr].find(r => r.error);
-  if (err) toast('Data error: ' + err.error.message);
+  try {
+    const d = await api('/api/data');
+    if (d.settings) S.settings = d.settings;
+    S.modes = d.modes; S.packs = d.packs; S.packModes = d.pack_modes; S.changelog = d.changelog;
+    S.titles = d.titles; S.userTitles = d.user_titles; S.completions = d.completions; S.profiles = d.profiles;
+    S.user = S.profile = d.me || null;
+    if (token && !d.me) { token = null; try { localStorage.removeItem('mm_token'); } catch (_) {} }
+  } catch (e) { toast('Data error: ' + e.message); }
 }
 async function refresh() { await loadData(); render(); }
 async function run(promise, okMsg) {
-  const { error } = await promise;
-  if (error) { toast('Error: ' + error.message); return false; }
-  if (okMsg) toast(okMsg);
-  return true;
+  try { await promise; if (okMsg) toast(okMsg); return true; }
+  catch (e) { toast('Error: ' + e.message); return false; }
 }
 
 /* ---------------- scoring ---------------- */
@@ -245,7 +245,7 @@ function adminModes() {
   <div><label>Position (# — blank = bottom)</label><input name="position" type="number" min="1" value="${e.id ? e.position : ''}"></div>
   <div><label>Skill points (difficulty)</label><input name="skill_points" type="number" min="0" required value="${e.skill_points ?? ''}"></div>
   <div><label>RNG (0–10)</label><input name="rng" type="number" min="0" max="10" required value="${e.rng ?? 0}"></div>
-  <div><label>Thumbnail URL (or images/yourfile.png)</label><input name="thumbnail_url" value="${esc(e.thumbnail_url)}"></div>
+  <div><label>Thumbnail (paste URL or upload)</label><input name="thumbnail_url" value="${esc(e.thumbnail_url)}"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="thumbnail_url" style="margin-top:6px"></div>
   <div><label>Video URL</label><input name="video_url" value="${esc(e.video_url)}"></div></div>
   <label>Description</label><textarea name="description">${esc(e.description)}</textarea>
   <p><button>${e.id ? 'Save changes' : 'Add mode'}</button> ${e.id ? '<button type="button" class="ghost" data-act="canceledit">Cancel</button>' : ''}</p></form></div>
@@ -266,7 +266,7 @@ function adminPacks() {
   <div><label>Reward (text, e.g. a title or role)</label><input name="reward" value="${esc(e.reward)}"></div>
   <div><label>Reward points</label><input name="reward_points" type="number" min="0" value="${e.reward_points ?? 0}"></div>
   <div><label>Reward applies to</label><select name="list">${['both', 'median', 'absolute'].map(v => `<option value="${v}" ${e.list === v ? 'selected' : ''}>${v === 'both' ? 'Combined board only' : LIST[v]}</option>`).join('')}</select></div>
-  <div><label>Thumbnail URL</label><input name="thumbnail_url" value="${esc(e.thumbnail_url)}"></div></div>
+  <div><label>Thumbnail (paste URL or upload)</label><input name="thumbnail_url" value="${esc(e.thumbnail_url)}"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="thumbnail_url" style="margin-top:6px"></div></div>
   <label>Description</label><textarea name="description">${esc(e.description)}</textarea>
   <label>Modes in this pack (Ctrl/Cmd-click for multiple)</label>
   <select name="modes" multiple size="10">${S.modes.slice().sort((a, b) => a.list.localeCompare(b.list) || a.position - b.position).map(m => `<option value="${esc(m.id)}" ${sel.has(m.id) ? 'selected' : ''}>${LIST[m.list][0]}#${m.position} ${esc(m.name)}</option>`).join('')}</select>
@@ -326,7 +326,7 @@ function adminSettings() {
   return `<div class="card"><h2>Site settings</h2><form data-form="settings"><div class="grid2">
   <div><label>Site name</label><input name="site_name" value="${esc(s.site_name)}"></div>
   <div><label>Tagline</label><input name="tagline" value="${esc(s.tagline)}"></div>
-  <div><label>Logo URL</label><input name="logo_url" value="${esc(s.logo_url)}"></div>
+  <div><label>Logo (paste URL or upload)</label><input name="logo_url" value="${esc(s.logo_url)}"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="logo_url" style="margin-top:6px"></div>
   <div><label>Discord invite URL</label><input name="discord_invite" value="${esc(s.discord_invite)}"></div>
   <div><label>Main List cutoff (Top …)</label><input name="main_cutoff" type="number" min="1" value="${s.main_cutoff}"></div>
   <div><label>Extended List cutoff (Top …)</label><input name="extended_cutoff" type="number" min="1" value="${s.extended_cutoff}"></div></div>
@@ -335,6 +335,10 @@ function adminSettings() {
 
 /* ---------------- events ---------------- */
 const val = (f, n) => (f.elements[n]?.value || '').trim();
+const post = (path, body) => api(path, { method: 'POST', body });
+const patch = (path, body) => api(path, { method: 'PATCH', body });
+const del = path => api(path, { method: 'DELETE' });
+
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const act = el.dataset.act, id = el.dataset.id;
@@ -342,27 +346,27 @@ document.addEventListener('click', async e => {
   if (el.tagName === 'A') e.preventDefault();
   if (el.closest('.detail')) return;
   const A = {
-    discord: () => sb.auth.signInWithOAuth({ provider: 'discord', options: { redirectTo: location.origin + location.pathname } }),
+    discord: () => { location.href = API + '/auth/discord'; },
     closewelcome: () => { try { sessionStorage.setItem('welcomed', '1'); } catch (_) {} updateModal(); },
-    logout: async () => { await sb.auth.signOut(); S.user = null; S.profile = null; location.hash = '#/median'; await refresh(); },
-    recheck: async () => { await loadProfile(); await loadData(); render(); },
+    logout: async () => { token = null; try { localStorage.removeItem('mm_token'); } catch (_) {} S.user = S.profile = null; location.hash = '#/median'; await refresh(); },
+    recheck: async () => { await loadData(); render(); },
     atab: () => { S.adminTab = el.dataset.tab; render(); },
-    move: async () => { const n = +$('#mv-' + id).value; const m = S.modes.find(x => x.id === id); if (await run(sb.rpc('move_mode', { p_id: id, p_pos: n }), 'Moved')) { S.clDraft = { list: m.list, type: 'moved', x: m.name }; await refresh(); } },
-    swap: async () => { const m = S.modes.find(x => x.id === id); const n = +prompt(`Swap "${m.name}" with the mode at position # (same list):`); if (!n) return; const o = modesFor(m.list).find(x => x.position === n); if (!o) return toast('No mode at that position'); if (await run(sb.rpc('swap_modes', { p_a: id, p_b: o.id }), 'Swapped')) { S.clDraft = { list: m.list, type: 'swapped', x: m.name }; await refresh(); } },
+    move: async () => { const n = +$('#mv-' + id).value; const m = S.modes.find(x => x.id === id); if (await run(post(`/api/admin/modes/${id}/move`, { position: n }), 'Moved')) { S.clDraft = { list: m.list, type: 'moved', x: m.name }; await refresh(); } },
+    swap: async () => { const m = S.modes.find(x => x.id === id); const n = +prompt(`Swap "${m.name}" with the mode at position # (same list):`); if (!n) return; const o = modesFor(m.list).find(x => x.position === n); if (!o) return toast('No mode at that position'); if (await run(post('/api/admin/swap', { a: id, b: o.id }), 'Swapped')) { S.clDraft = { list: m.list, type: 'swapped', x: m.name }; await refresh(); } },
     editmode: () => { S.editMode = S.modes.find(x => x.id === id); render(); scrollTo(0, 0); },
     canceledit: () => { S.editMode = null; render(); },
-    delmode: async () => { if (confirm('Delete this mode? Completions of it are removed too.') && await run(sb.rpc('remove_mode', { p_id: id }), 'Deleted')) await refresh(); },
-    approvesub: async () => { if (await run(sb.from('completions').update({ status: 'approved' }).eq('id', id), 'Approved')) await refresh(); },
-    rejectsub: async () => { if (await run(sb.from('completions').delete().eq('id', id), 'Rejected')) await refresh(); },
+    delmode: async () => { if (confirm('Delete this mode? Completions of it are removed too.') && await run(del(`/api/admin/modes/${id}`), 'Deleted')) await refresh(); },
+    approvesub: async () => { if (await run(patch(`/api/admin/completions/${id}`, { status: 'approved' }), 'Approved')) await refresh(); },
+    rejectsub: async () => { if (await run(del(`/api/admin/completions/${id}`), 'Rejected')) await refresh(); },
     editpack: () => { S.editPack = S.packs.find(x => x.id === id); render(); scrollTo(0, 0); },
     cancelpack: () => { S.editPack = null; render(); },
-    delpack: async () => { if (confirm('Delete this pack?') && await run(sb.from('packs').delete().eq('id', id), 'Deleted')) await refresh(); },
-    delcl: async () => { if (await run(sb.from('changelog').delete().eq('id', id), 'Deleted')) await refresh(); },
-    approve: async () => { if (await run(sb.from('profiles').update({ role: 'member' }).eq('id', id), 'Whitelisted')) await refresh(); },
-    revoke: async () => { if (confirm('Move this user back to the waiting list?') && await run(sb.from('profiles').update({ role: 'pending' }).eq('id', id), 'Revoked')) await refresh(); },
-    givetitle: async () => { const tid = $('#ti-' + el.dataset.uid).value; if (tid && await run(sb.from('user_titles').insert({ user_id: el.dataset.uid, title_id: tid }), 'Title given')) await refresh(); },
-    rmtitle: async () => { if (await run(sb.from('user_titles').delete().eq('user_id', el.dataset.uid).eq('title_id', el.dataset.tid), 'Title removed')) await refresh(); },
-    deltitle: async () => { if (confirm('Delete this title for everyone?') && await run(sb.from('titles').delete().eq('id', id), 'Deleted')) await refresh(); },
+    delpack: async () => { if (confirm('Delete this pack?') && await run(del(`/api/admin/packs/${id}`), 'Deleted')) await refresh(); },
+    delcl: async () => { if (await run(del(`/api/admin/changelog/${id}`), 'Deleted')) await refresh(); },
+    approve: async () => { if (await run(patch(`/api/admin/users/${id}`, { role: 'member' }), 'Whitelisted')) await refresh(); },
+    revoke: async () => { if (confirm('Move this user back to the waiting list?') && await run(patch(`/api/admin/users/${id}`, { role: 'pending' }), 'Revoked')) await refresh(); },
+    givetitle: async () => { const tid = $('#ti-' + el.dataset.uid).value; if (tid && await run(post('/api/admin/user-titles', { user_id: el.dataset.uid, title_id: tid }), 'Title given')) await refresh(); },
+    rmtitle: async () => { if (await run(del(`/api/admin/user-titles?user_id=${encodeURIComponent(el.dataset.uid)}&title_id=${encodeURIComponent(el.dataset.tid)}`), 'Title removed')) await refresh(); },
+    deltitle: async () => { if (confirm('Delete this title for everyone?') && await run(del(`/api/admin/titles/${id}`), 'Deleted')) await refresh(); },
     clgen: () => { const f = el.closest('form'); f.elements.body.value = genChangelog(Object.fromEntries(new FormData(f))); },
     clfill: () => {
       const f = el.closest('form'), list = f.elements.list.value, { main_cutoff: mc, extended_cutoff: ec } = S.settings;
@@ -378,73 +382,75 @@ document.addEventListener('click', async e => {
   if (A[act]) await A[act]();
 });
 
+// image upload -> Cloudflare R2 (admin only)
+document.addEventListener('change', async e => {
+  const inp = e.target.closest('input[data-upload]'); if (!inp || !inp.files[0]) return;
+  const file = inp.files[0];
+  if (file.size > 5 * 1024 * 1024) return toast('Image must be under 5 MB');
+  toast('Uploading…');
+  try {
+    const r = await fetch(API + '/api/admin/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': file.type }, body: file });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    inp.form.elements[inp.dataset.upload].value = j.url; toast('Uploaded — now save the form');
+  } catch (err) { toast('Upload failed: ' + err.message); }
+});
+
 document.addEventListener('submit', async e => {
   const f = e.target, kind = f.dataset.form; if (!kind) return;
   e.preventDefault();
   if (kind === 'adminlogin') {
-    const { error } = await sb.auth.signInWithPassword({ email: val(f, 'email'), password: f.elements.password.value });
-    if (error) return toast('Login failed: ' + error.message);
-    const { data } = await sb.auth.getUser(); S.user = data.user; await loadProfile();
-    if (!isAdmin()) { await sb.auth.signOut(); S.user = null; S.profile = null; return toast('That account is not an admin'); }
-    await loadData(); location.hash = '#/admin'; render(); return;
+    if (!await run(post('/auth/admin', { email: val(f, 'email'), password: f.elements.password.value }))) return;
+    await loadData();
+    if (isAdmin()) { toast('Welcome, admin'); location.hash = '#/admin'; render(); }
+    return;
   }
   if (kind === 'submit') {
     const proof = val(f, 'proof'); if (!safeUrl(proof)) return toast('Enter a valid http(s) link');
-    if (await run(sb.from('completions').insert({ user_id: S.user.id, mode_id: f.dataset.mode, proof_url: proof }), 'Submitted for review')) await refresh();
+    if (await run(post('/api/completions', { mode_id: f.dataset.mode, proof_url: proof }), 'Submitted for review')) await refresh();
     return;
   }
   if (!isAdmin()) return toast('Admins only');
   const d = Object.fromEntries(new FormData(f));
   if (kind === 'mode') {
     const ed = S.editMode;
-    const row = { name: d.name.trim(), creator: d.creator || null, skill_points: +d.skill_points || 0, rng: Math.min(10, Math.max(0, +d.rng || 0)), thumbnail_url: d.thumbnail_url || null, video_url: d.video_url || null, description: d.description || null };
-    let list = ed?.list || d.list, mid = ed?.id;
-    if (ed) { if (!await run(sb.from('maxmodes').update(row).eq('id', ed.id))) return; }
-    else {
-      row.list = list; row.position = S.modes.filter(m => m.list === list).length + 1;
-      const { data, error } = await sb.from('maxmodes').insert(row).select().single();
-      if (error) return toast('Error: ' + error.message); mid = data.id;
-    }
-    if (d.position && (!ed || +d.position !== ed.position)) { if (!await run(sb.rpc('move_mode', { p_id: mid, p_pos: +d.position }))) return; }
+    const row = { name: d.name.trim(), creator: d.creator, skill_points: +d.skill_points || 0, rng: Math.min(10, Math.max(0, +d.rng || 0)), thumbnail_url: d.thumbnail_url, video_url: d.video_url, description: d.description };
+    const list = ed?.list || d.list;
+    if (ed) {
+      if (!await run(patch(`/api/admin/modes/${ed.id}`, row))) return;
+      if (d.position && +d.position !== ed.position && !await run(post(`/api/admin/modes/${ed.id}/move`, { position: +d.position }))) return;
+    } else if (!await run(post('/api/admin/modes', { ...row, list, position: d.position ? +d.position : undefined }))) return;
     S.clDraft = { list, type: ed ? 'moved' : 'placed', x: row.name }; S.editMode = null;
     toast(ed ? 'Saved' : 'Mode added — log it in the Changelog tab'); await refresh(); return;
   }
   if (kind === 'pack') {
-    const ids = [...f.elements.modes.selectedOptions].map(o => o.value);
-    const row = { name: d.name.trim(), description: d.description || null, reward: d.reward || null, reward_points: +d.reward_points || 0, list: d.list, thumbnail_url: d.thumbnail_url || null };
-    let pid = S.editPack?.id;
-    if (pid) { if (!await run(sb.from('packs').update(row).eq('id', pid))) return; await sb.from('pack_modes').delete().eq('pack_id', pid); }
-    else { const { data, error } = await sb.from('packs').insert(row).select().single(); if (error) return toast('Error: ' + error.message); pid = data.id; }
-    if (ids.length && !await run(sb.from('pack_modes').insert(ids.map(m => ({ pack_id: pid, mode_id: m }))))) return;
-    S.editPack = null; toast('Pack saved'); await refresh(); return;
+    const row = { name: d.name, description: d.description, reward: d.reward, reward_points: +d.reward_points || 0, list: d.list, thumbnail_url: d.thumbnail_url, modes: [...f.elements.modes.selectedOptions].map(o => o.value) };
+    const ok = S.editPack ? await run(patch(`/api/admin/packs/${S.editPack.id}`, row)) : await run(post('/api/admin/packs', row));
+    if (ok) { S.editPack = null; toast('Pack saved'); await refresh(); } return;
   }
   if (kind === 'changelog') {
-    const row = { list: d.list, body: d.body.trim() }; if (d.date) row.created_at = new Date(d.date + 'T12:00:00').toISOString();
-    if (await run(sb.from('changelog').insert(row), 'Posted')) { S.clDraft = null; await refresh(); } return;
+    const row = { list: d.list, body: d.body }; if (d.date) row.created_at = new Date(d.date + 'T12:00:00').toISOString();
+    if (await run(post('/api/admin/changelog', row), 'Posted')) { S.clDraft = null; await refresh(); } return;
   }
-  if (kind === 'title') { if (await run(sb.from('titles').insert({ name: d.name.trim(), color: d.color, description: d.description || null }), 'Title added')) await refresh(); return; }
+  if (kind === 'title') { if (await run(post('/api/admin/titles', { name: d.name, color: d.color, description: d.description }), 'Title added')) await refresh(); return; }
   if (kind === 'settings') {
-    const row = { site_name: d.site_name, tagline: d.tagline, logo_url: d.logo_url || null, discord_invite: d.discord_invite || null, about: d.about, main_cutoff: +d.main_cutoff || 75, extended_cutoff: +d.extended_cutoff || 150 };
-    if (await run(sb.from('site_settings').update(row).eq('id', 1), 'Saved')) await refresh();
+    if (await run(patch('/api/admin/settings', { site_name: d.site_name, tagline: d.tagline, logo_url: d.logo_url, discord_invite: d.discord_invite, about: d.about, main_cutoff: +d.main_cutoff || 75, extended_cutoff: +d.extended_cutoff || 150 }), 'Saved')) await refresh();
   }
 });
 
 /* ---------------- init ---------------- */
 async function init() {
-  window.addEventListener('hashchange', () => { if (sb || !configured) render(); });
+  window.addEventListener('hashchange', () => { if (ready) render(); });
   if (!configured) {
-    app.innerHTML = `<div class="card"><h1>Almost there 🎉</h1><p>The site is deployed, but it isn't connected to a database yet. Open <code>js/config.js</code> and paste your Supabase URL and anon key, then follow the README.</p></div>`;
+    app.innerHTML = `<div class="card"><h1>Almost there 🎉</h1><p>The site is deployed, but it isn't connected to its API yet. Open <code>js/config.js</code>, set <code>API_URL</code> to your Cloudflare Worker address, then follow the README.</p></div>`;
     return;
   }
-  sb = supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, { auth: { flowType: 'pkce' } });
-  const { data } = await sb.auth.getSession();
-  S.user = data.session?.user || null;
-  await loadProfile(); await loadData(); render();
-  sb.auth.onAuthStateChange((_ev, sess) => {
-    const u = sess?.user || null;
-    if (u?.id === S.user?.id) return;
-    setTimeout(async () => { S.user = u; await loadProfile(); await loadData(); render(); }, 0);
-  });
+  const u = new URL(location.href), t = u.searchParams.get('token');
+  if (t) { // returning from Discord login: keep the token, then clean it out of the address bar
+    token = t; try { localStorage.setItem('mm_token', t); } catch (_) {}
+    u.searchParams.delete('token'); history.replaceState(null, '', u.pathname + u.search + u.hash);
+  }
+  await loadData(); ready = true; render();
 }
 init();
 })();

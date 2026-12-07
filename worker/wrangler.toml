@@ -1,0 +1,26 @@
+name = "maxmode-api"
+main = "src/index.js"
+compatibility_date = "2024-09-23"
+
+[vars]
+# Your site's address (GitHub Pages or Cloudflare Pages). Used for CORS and the post-login redirect.
+SITE_URL = "https://YOUR-USERNAME.github.io/YOUR-REPO/"
+# From discord.com/developers > your application > OAuth2 (the ID is public; the SECRET is not)
+DISCORD_CLIENT_ID = "YOUR_DISCORD_CLIENT_ID"
+
+# Create the database (D1) and bucket (R2) in the Cloudflare dashboard, then paste the database id here.
+[[d1_databases]]
+binding = "DB"
+database_name = "maxmode"
+database_id = "PASTE_YOUR_D1_DATABASE_ID"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "maxmode-images"
+
+# SECRETS - set these in the dashboard (Workers > maxmode-api > Settings > Variables and Secrets)
+# or with `npx wrangler secret put NAME`. Never put them in this file:
+#   DISCORD_CLIENT_SECRET   from the Discord developer portal
+#   JWT_SECRET              any long random string (e.g. 64 random characters)
+#   ADMIN_EMAIL             the admin email
+#   ADMIN_PASSWORD_HASH     output of `node hash-password.mjs "your password"`

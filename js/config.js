@@ -1,8 +1,6 @@
-// Paste your Supabase project values here (Project Settings > API).
-// The anon key is designed to be public - security is enforced by the
-// row-level-security rules in supabase/schema.sql. Never paste the
-// "service_role" key anywhere in this repo.
+// Address of your Cloudflare Worker API (shown after you deploy it), e.g.
+//   https://maxmode-api.YOUR-SUBDOMAIN.workers.dev
+// No secrets belong in this file - it is public.
 window.SITE_CONFIG = {
-  SUPABASE_URL: 'YOUR_SUPABASE_URL',
-  SUPABASE_ANON_KEY: 'YOUR_SUPABASE_ANON_KEY'
+  API_URL: 'YOUR_WORKER_URL'
 };
