@@ -31,7 +31,7 @@ GitHub Pages only serves static files, so the accounts and data live in a free *
    update public.profiles set role = 'admin'
     where id = (select id from auth.users where email = 'gamingplant58@gmail.com');
    ```
-3. Visit `/#/admin-login` on your site (there's an "Admin" link in the footer).
+3. On your site, log in with Discord first, then open **Settings** (top right) and use the *Admin login* form there. The Admin login only appears after a Discord login.
 4. Recommended: **Authentication → Providers → Email** → turn off *Allow new users to sign up* so only Discord logins (and your admin) can create accounts.
 
 > **Why the admin password isn't in the code:** this repo is public, so anything written in it — including a password or its hash — can be read and cracked by anyone. Supabase stores the password securely and the database rules decide who is an admin, so the login works without a secret ever being in the repo.

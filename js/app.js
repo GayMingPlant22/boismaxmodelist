@@ -91,6 +91,20 @@ function packProgress(p, uid) {
   return { ids, done, n: ids.filter(i => done.has(i)).length };
 }
 
+/* ---------------- welcome popup ---------------- */
+function updateModal() {
+  const m = $('#modal'); let seen = false;
+  try { seen = !!sessionStorage.getItem('welcomed'); } catch (_) {}
+  const show = !S.user && !seen;
+  m.hidden = !show;
+  if (!show) { m.innerHTML = ''; return; }
+  if (m.innerHTML) return;
+  m.innerHTML = `<div class="modal"><div class="emoji">🎮</div><h2>Welcome to ${esc(S.settings.site_name || 'the list')}</h2>
+  <p class="muted">Log in with Discord to submit completions and climb the leaderboards. New accounts join a waiting list until an admin whitelists them.</p>
+  <button class="discord big" data-act="discord">Login with Discord</button>
+  <button class="skip" data-act="closewelcome">Continue browsing</button></div>`;
+}
+
 /* ---------------- router ---------------- */
 function route() {
   const h = location.hash.replace(/^#\/?/, '') || 'median';
@@ -103,13 +117,14 @@ function render() {
   document.title = S.settings.site_name || 'Max Mode List';
   const lg = $('#logo'); lg.hidden = !safeUrl(S.settings.logo_url); if (!lg.hidden) lg.src = safeUrl(S.settings.logo_url);
   $('#footTag').textContent = S.settings.tagline || '';
-  if (S.profile?.role === 'pending' && page !== 'waiting') { location.hash = '#/waiting'; return; }
+  if (S.profile?.role === 'pending' && !['waiting', 'settings'].includes(page)) { location.hash = '#/waiting'; return; }
   const links = [['median', 'Median List'], ['absolute', 'Absolute List'], ['leaderboard', 'Leaderboards'], ['packs', 'Packs'], ['changelog', 'Changelog'], ['about', 'About']];
   $('#nav').innerHTML = links.map(([k, n]) => `<a href="#/${k}" class="${page === k ? 'on' : ''}">${n}</a>`).join('');
   $('#account').innerHTML = S.user
-    ? `${avatar(S.profile)}<a href="#/player/${esc(S.user.id)}">${esc(S.profile?.username || 'Me')}</a>${isAdmin() ? '<a class="btn small" href="#/admin">Admin</a>' : ''}<button class="ghost small" data-act="logout">Log out</button>`
+    ? `${avatar(S.profile)}<a href="#/player/${esc(S.user.id)}">${esc(S.profile?.username || 'Me')}</a><a class="navlink" href="#/settings">Settings</a>${isAdmin() ? '<a class="btn small" href="#/admin">Admin</a>' : ''}<button class="ghost small" data-act="logout">Log out</button>`
     : `<button class="discord small" data-act="discord">Login with Discord</button>`;
-  const pages = { median: () => listPage('median'), absolute: () => listPage('absolute'), leaderboard: () => boardPage(arg), packs: packsPage, changelog: () => changelogPage(arg), about: aboutPage, player: () => playerPage(arg), waiting: waitingPage, 'admin-login': adminLoginPage, admin: adminPage };
+  updateModal();
+  const pages = { median: () => listPage('median'), absolute: () => listPage('absolute'), leaderboard: () => boardPage(arg), packs: packsPage, changelog: () => changelogPage(arg), about: aboutPage, player: () => playerPage(arg), waiting: waitingPage, settings: settingsPage, 'admin-login': settingsPage, admin: adminPage };
   (pages[page] || (() => listPage('median')))();
 }
 
@@ -126,7 +141,7 @@ function modeRow(m) {
     : !isMember() ? '<p class="muted">Your account must be whitelisted to submit.</p>'
     : mine ? `<p>Your submission: <span class="badge st-${esc(mine.status)}">${esc(mine.status)}</span></p>`
     : `<form data-form="submit" data-mode="${esc(m.id)}" class="inline"><input name="proof" type="url" placeholder="Proof video URL" required style="width:300px"><button>Submit completion</button></form>`;
-  return `${div}<div class="row" data-act="toggle" data-id="${esc(m.id)}">
+  return `${div}<div class="row ${m.position <= 3 ? 'top' + m.position : ''}" data-act="toggle" data-id="${esc(m.id)}">
     <div class="rank">#${m.position}</div>${thumb(m.thumbnail_url)}
     <div class="info"><div class="name">${esc(m.name)}</div><div class="muted">by ${esc(m.creator || 'Unknown')} · ${cnt} completion${cnt === 1 ? '' : 's'}</div></div>
     <div class="stats"><div><span class="pts">${m.skill_points}</span> skill pts</div><div>RNG ${rngBar(m.rng)}</div></div></div>
@@ -137,19 +152,19 @@ function modeRow(m) {
 }
 function listPage(list) {
   const ms = modesFor(list);
-  app.innerHTML = `<h1>${LIST[list]}</h1><p class="muted">${list === 'median' ? 'Skill-weighted max modes.' : 'The absolute hardest max modes.'} Skill points show difficulty; RNG (0–10) shows how luck-dependent a mode is.</p>` +
+  app.innerHTML = `<div class="pagehead"><h1>${LIST[list]}</h1><p>${list === 'median' ? 'Skill-weighted max modes.' : 'The absolute hardest max modes.'} Skill points show difficulty; RNG (0–10) shows how luck-dependent a mode is.</p></div>` +
     (ms.length ? ms.map(modeRow).join('') : '<p class="muted">No modes on this list yet.</p>');
 }
 function boardPage(kind) {
   kind = ['median', 'absolute'].includes(kind) ? kind : 'combined';
   const rows = computeBoard(kind);
   const tab = (k, n) => `<a href="#/leaderboard/${k}" class="${kind === k ? 'on' : ''}">${n}</a>`;
-  app.innerHTML = `<h1>Leaderboards</h1><div class="tabs">${tab('combined', 'Combined')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>
+  app.innerHTML = `<div class="pagehead"><h1>Leaderboards</h1><p>Points from approved completions and pack rewards.</p></div><div class="tabs">${tab('combined', 'Combined')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>
   <div class="card"><table><tr><th>#</th><th>Player</th><th>Modes</th><th>Packs</th><th>Points</th></tr>
   ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No approved completions yet.</td></tr>'}</table></div>`;
 }
 function packsPage() {
-  app.innerHTML = `<h1>Packs</h1><p class="muted">Complete every mode in a pack to earn its reward.</p>` + (S.packs.map(p => {
+  app.innerHTML = `<div class="pagehead"><h1>Packs</h1><p>Complete every mode in a pack to earn its reward.</p></div>` + (S.packs.map(p => {
     const pr = S.user ? packProgress(p, S.user.id) : { ids: S.packModes.filter(x => x.pack_id === p.id).map(x => x.mode_id), done: new Set(), n: 0 };
     const total = pr.ids.length, full = total > 0 && pr.n === total;
     return `<div class="card pack">${thumb(p.thumbnail_url)}<div style="flex:1"><h2>${esc(p.name)} ${full ? '<span class="badge st-approved">Complete</span>' : ''}</h2>
@@ -163,7 +178,7 @@ function changelogPage(f) {
   f = ['median', 'absolute'].includes(f) ? f : 'all';
   const tab = (k, n) => `<a href="#/changelog/${k}" class="${f === k ? 'on' : ''}">${n}</a>`;
   const items = S.changelog.filter(c => f === 'all' || c.list === f);
-  app.innerHTML = `<h1>Changelog</h1><div class="tabs">${tab('all', 'All')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>` +
+  app.innerHTML = `<div class="pagehead"><h1>Changelog</h1><p>Every change to the lists.</p></div><div class="tabs">${tab('all', 'All')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>` +
     (items.map(c => `<div class="cl ${esc(c.list)}"><div class="when">${fmtDate(c.created_at)} · ${LIST[c.list]}</div>${esc(c.body)}</div>`).join('') || '<p class="muted">No changes logged yet.</p>');
 }
 function aboutPage() {
@@ -187,17 +202,29 @@ function waitingPage() {
   <p class="muted">Check back later — this page will let you through once you're approved.</p>
   <button class="ghost" data-act="recheck">Check again</button> <button class="ghost" data-act="logout">Log out</button></div>`;
 }
-function adminLoginPage() {
-  if (isAdmin()) { location.hash = '#/admin'; return; }
-  app.innerHTML = `<div class="card" style="max-width:380px;margin:40px auto"><h1>Admin login</h1>
-  <form data-form="adminlogin"><label>Email</label><input name="email" type="email" required autocomplete="username">
-  <label>Password</label><input name="password" type="password" required autocomplete="current-password">
-  <p><button>Log in</button></p></form></div>`;
+function settingsPage() {
+  if (!S.user) {
+    app.innerHTML = `<div class="card hero"><h1>Settings</h1><p class="muted">Log in with Discord to open your settings.</p><p><button class="discord" data-act="discord">Login with Discord</button></p></div>`;
+    return;
+  }
+  const status = { pending: 'Waiting for whitelist', member: 'Whitelisted player', admin: 'Admin' }[S.profile?.role] || 'Unknown';
+  let adminCard;
+  if (isAdmin()) {
+    adminCard = `<div class="card"><h2>Admin</h2><p>You're signed in as an admin.</p><p><a class="btn" href="#/admin">Open admin panel</a></p></div>`;
+  } else {
+    adminCard = `<div class="card"><h2>Admin login</h2><p class="muted">Admins only. Enter the admin email and password.</p>
+    <form data-form="adminlogin"><label>Email</label><input name="email" type="email" required autocomplete="username">
+    <label>Password</label><input name="password" type="password" required autocomplete="current-password">
+    <p><button>Log in as admin</button></p></form></div>`;
+  }
+  app.innerHTML = `<div class="pagehead"><h1>Settings</h1><p>Your account and admin access.</p></div>
+  <div class="card"><h2>Account</h2><div class="who">${avatar(S.profile)}<b>${esc(S.profile?.username || 'Player')}</b>${titleBadges(S.user.id)}</div>
+  <p class="muted">Status: ${esc(status)}</p></div>${adminCard}`;
 }
 
 /* ---------------- admin ---------------- */
 function adminPage() {
-  if (!isAdmin()) { app.innerHTML = '<div class="card center"><h1>Admins only</h1><p><a href="#/admin-login">Admin login</a></p></div>'; return; }
+  if (!isAdmin()) { app.innerHTML = '<div class="card center"><h1>Admins only</h1><p><a href="#/settings">Go to Settings</a></p></div>'; return; }
   const tabs = [['modes', 'Modes'], ['submissions', 'Submissions'], ['packs', 'Packs'], ['changelog', 'Changelog'], ['users', 'Users'], ['titles', 'Titles'], ['settings', 'Site']];
   const pend = S.completions.filter(c => c.status === 'pending').length, wait = S.profiles.filter(p => p.role === 'pending').length;
   const body = { modes: adminModes, submissions: adminSubs, packs: adminPacks, changelog: adminChangelog, users: adminUsers, titles: adminTitles, settings: adminSettings }[S.adminTab]();
@@ -316,6 +343,7 @@ document.addEventListener('click', async e => {
   if (el.closest('.detail')) return;
   const A = {
     discord: () => sb.auth.signInWithOAuth({ provider: 'discord', options: { redirectTo: location.origin + location.pathname } }),
+    closewelcome: () => { try { sessionStorage.setItem('welcomed', '1'); } catch (_) {} updateModal(); },
     logout: async () => { await sb.auth.signOut(); S.user = null; S.profile = null; location.hash = '#/median'; await refresh(); },
     recheck: async () => { await loadProfile(); await loadData(); render(); },
     atab: () => { S.adminTab = el.dataset.tab; render(); },
