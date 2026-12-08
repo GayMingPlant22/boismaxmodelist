@@ -12,7 +12,7 @@ const app = $('#app');
 const S = {
   user: null, profile: null,
   settings: { site_name: 'Max Mode List', main_cutoff: 75, extended_cutoff: 150 },
-  modes: [], packs: [], packModes: [], changelog: [], titles: [], userTitles: [], completions: [], profiles: [],
+  eff: [], modes: [], packs: [], packModes: [], changelog: [], titles: [], userTitles: [], completions: [], profiles: [],
   adminTab: 'modes', editMode: null, editPack: null, clDraft: null
 };
 let ready = false;
@@ -34,10 +34,17 @@ const titleBadges = uid => titlesOf(uid).map(t => `<span class="badge" style="ba
 const thumb = (u, cls = '') => safeUrl(u) ? `<img class="thumb ${cls}" src="${esc(safeUrl(u))}" alt="" loading="lazy">` : `<div class="thumb ph ${cls}">No image</div>`;
 const avatar = p => p?.avatar_url ? `<img src="${esc(safeUrl(p.avatar_url))}" alt="">` : '';
 const groupOf = m => (m.link_id ? S.modes.filter(x => x.link_id === m.link_id) : [m]); // a mode on BOTH lists = 2 linked rows
-const verifierName = m => m.verifier || S.profiles.find(p => p.id === m.verifier_id)?.username || 'Unknown';
+// A verifier is matched to the player account with the same name (or the account picked in admin), and counts as a victor.
+const verifierUser = m => S.profiles.find(p => p.id === m.verifier_id) || (m.verifier ? S.profiles.find(p => p.role !== 'pending' && p.username.toLowerCase() === m.verifier.trim().toLowerCase()) : null) || null;
+function buildEff() {
+  const have = new Set(S.completions.map(c => c.user_id + '|' + c.mode_id)), extra = [];
+  S.modes.forEach(m => { const u = verifierUser(m); if (u && !have.has(u.id + '|' + m.id)) extra.push({ id: 'v-' + m.id, user_id: u.id, mode_id: m.id, proof_url: 'verifier', status: 'approved', created_at: m.created_at }); });
+  S.eff = S.completions.concat(extra);
+}
+const verifierName = m => verifierUser(m)?.username || m.verifier || 'Unknown';
 function victorsOf(m) {
   const ids = new Set(groupOf(m).map(x => x.id)), seen = new Set(), out = [];
-  S.completions.filter(c => c.status === 'approved' && ids.has(c.mode_id)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).forEach(c => {
+  S.eff.filter(c => c.status === 'approved' && ids.has(c.mode_id)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).forEach(c => {
     if (seen.has(c.user_id)) return; seen.add(c.user_id);
     const p = S.profiles.find(x => x.id === c.user_id); if (p) out.push({ p, c });
   });
@@ -63,6 +70,7 @@ async function loadData() {
     S.modes = d.modes; S.packs = d.packs; S.packModes = d.pack_modes; S.changelog = d.changelog;
     S.titles = d.titles; S.userTitles = d.user_titles; S.completions = d.completions; S.profiles = d.profiles;
     S.user = S.profile = d.me || null;
+    buildEff();
     if (token && !d.me) { token = null; try { localStorage.removeItem('mm_token'); } catch (_) {} }
   } catch (e) { toast('Data error: ' + e.message); }
 }
@@ -78,7 +86,8 @@ function computeBoard(kind) {
   const groups = {}; S.modes.forEach(m => (groups[m.link_id || m.id] ||= []).push(m));
   const users = {};
   const get = id => (users[id] ||= { id, med: 0, abs: 0, comb: 0, bonus: 0, cm: 0, ca: 0, cc: 0, set: new Set(), done: new Set(), rows: [], packs: 0 });
-  S.completions.filter(c => c.status === 'approved').forEach(c => {
+  S.profiles.filter(p => p.role !== 'pending').forEach(p => get(p.id)); // everyone whitelisted shows up, even with 0 points
+  S.eff.filter(c => c.status === 'approved').forEach(c => {
     const m = modeById[c.mode_id]; if (!m) return;
     const key = m.link_id || m.id, u = get(c.user_id);
     if (u.done.has(key)) return; u.done.add(key); // finishing a both-lists mode counts for both lists, once in Combined
@@ -102,10 +111,10 @@ function computeBoard(kind) {
     const cnt = kind === 'median' ? u.cm : kind === 'absolute' ? u.ca : u.cc;
     const best = hardest(kind === 'combined' ? u.rows : u.rows.filter(r => r.list === kind));
     return { ...u, pts, cnt, hardest: best, profile: S.profiles.find(p => p.id === u.id) };
-  }).filter(u => u.pts > 0 && u.profile).sort((x, y) => y.pts - x.pts);
+  }).filter(u => u.profile).sort((x, y) => y.pts - x.pts || x.profile.username.localeCompare(y.profile.username));
 }
 function doneRowIds(uid) {
-  const keys = new Set(S.completions.filter(c => c.user_id === uid && c.status === 'approved').map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m && (m.link_id || m.id); }).filter(Boolean));
+  const keys = new Set(S.eff.filter(c => c.user_id === uid && c.status === 'approved').map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m && (m.link_id || m.id); }).filter(Boolean));
   return new Set(S.modes.filter(m => keys.has(m.link_id || m.id)).map(m => m.id));
 }
 function packProgress(p, uid) {
@@ -155,7 +164,7 @@ function render() {
 function modeRow(m) {
   const { main_cutoff: mc, extended_cutoff: ec } = S.settings;
   const grp = groupOf(m), ids = grp.map(x => x.id), other = grp.find(x => x.id !== m.id);
-  const mine = S.completions.find(c => ids.includes(c.mode_id) && c.user_id === S.user?.id);
+  const mine = S.eff.find(c => ids.includes(c.mode_id) && c.user_id === S.user?.id);
   const victors = victorsOf(m);
   let div = '';
   if (m.position === 1) div = `<div class="divider">Main List (Top ${mc})</div>`;
@@ -163,7 +172,7 @@ function modeRow(m) {
   else if (m.position === ec + 1) div = `<div class="divider">Legacy List</div>`;
   const submit = !S.user ? '<p class="muted">Log in with Discord to submit completions.</p>'
     : !isMember() ? '<p class="muted">Your account must be whitelisted to submit.</p>'
-    : mine ? `<p>Your submission: <span class="badge st-${esc(mine.status)}">${esc(mine.status)}</span></p>`
+    : mine ? (mine.proof_url === 'verifier' ? '<p>You verified this mode ✅</p>' : `<p>Your submission: <span class="badge st-${esc(mine.status)}">${esc(mine.status)}</span></p>`)
     : `<form data-form="submit" data-mode="${esc(m.id)}" class="inline"><input name="proof" type="url" placeholder="Proof video URL" required style="width:340px"><button>Submit completion</button></form>`;
   return `${div}<div class="row ${m.position <= 3 ? 'top' + m.position : ''}" data-act="toggle" data-id="${esc(m.id)}">
     <div class="rank">#${m.position}</div>${thumb(m.thumbnail_url)}
@@ -192,7 +201,7 @@ function boardPage(kind) {
   const tab = (k, n) => `<a href="#/leaderboard/${k}" class="${kind === k ? 'on' : ''}">${n}</a>`;
   app.innerHTML = `<div class="pagehead"><h1>Leaderboards</h1><p>Points from approved completions and pack rewards.</p></div><div class="tabs">${tab('combined', 'Combined')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>
   <div class="card"><table><tr><th>#</th><th>Player</th><th>Hardest maxmode beaten</th><th>Modes</th><th>Packs</th><th>Points</th></tr>
-  ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.hardest ? `<b>${esc(u.hardest.name)}</b> <span class="muted">(${kind === 'combined' ? LIST[u.hardest.list] + ' ' : ''}#${u.hardest.position} · ${u.hardest.skill_points} pts)</span>` : '—'}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No approved completions yet.</td></tr>'}</table></div>`;
+  ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.hardest ? `<b>${esc(u.hardest.name)}</b> <span class="muted">(${kind === 'combined' ? LIST[u.hardest.list] + ' ' : ''}#${u.hardest.position} · ${u.hardest.skill_points} pts)</span>` : '—'}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No whitelisted players yet.</td></tr>'}</table></div>`;
 }
 function packsPage() {
   app.innerHTML = `<div class="pagehead"><h1>Packs</h1><p>Complete every mode in a pack to earn its reward.</p></div>` + (S.packs.map(p => {
@@ -220,10 +229,10 @@ function playerPage(id) {
   const p = S.profiles.find(x => x.id === id);
   if (!p) { app.innerHTML = '<p class="muted">Player not found.</p>'; return; }
   const row = computeBoard('combined').find(u => u.id === id);
-  const mine = S.completions.filter(c => c.user_id === id && (c.status === 'approved' || id === S.user?.id));
+  const mine = S.eff.filter(c => c.user_id === id && (c.status === 'approved' || id === S.user?.id));
   app.innerHTML = `<div class="card"><div class="who"><h1>${avatar(p)} ${esc(p.username)}</h1>${titleBadges(id)}</div>
   <p><span class="pts">${row?.pts || 0}</span> total points · ${row?.cnt || 0} modes · ${row?.packs || 0} packs</p></div>
-  <h2>Completions</h2>` + (mine.map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m ? `<div class="cl ${esc(m.list)}">${esc(m.name)} <span class="muted">(${LIST[m.list]} #${m.position}, ${m.skill_points} pts)</span> <span class="badge st-${esc(c.status)}">${esc(c.status)}</span> <a href="${esc(safeUrl(c.proof_url))}" target="_blank" rel="noopener noreferrer">proof ↗</a></div>` : ''; }).join('') || '<p class="muted">None yet.</p>');
+  <h2>Completions</h2>` + (mine.map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m ? `<div class="cl ${esc(m.list)}">${esc(m.name)} <span class="muted">(${LIST[m.list]} #${m.position}, ${m.skill_points} pts)</span> <span class="badge st-${esc(c.status)}">${esc(c.status)}</span> ${c.proof_url === 'verifier' ? '<span class="muted">(verifier)</span>' : `<a href="${esc(safeUrl(c.proof_url))}" target="_blank" rel="noopener noreferrer">proof ↗</a>`}</div>` : ''; }).join('') || '<p class="muted">None yet.</p>');
 }
 function waitingPage() {
   if (!S.user) { location.hash = '#/median'; return; }

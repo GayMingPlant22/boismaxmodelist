@@ -55,7 +55,7 @@ Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo 
 - **Becoming admin:** log in with Discord → **Settings** → *Admin login*. The server checks the email and password and promotes *that Discord account* to admin. The form only works for someone already logged in with Discord, and failed attempts are rate-limited (5 per 15 minutes per IP).
 - **Modes:** Admin → Modes. Name, **verifier**, **game**, list, position, **skill points** (difficulty), **RNG 0–10**, thumbnail (paste a URL or **upload** — stored in R2), video, description.
   - **List = Both lists** adds the mode to the Median and Absolute lists at once, each with its own position. Details, verifier and points are shared, and finishing it counts for both lists (once in Combined).
-  - **Verifier account:** pick a player account and it earns the mode's points as a victor (shown as "verifier" in the victors list). Leave it empty if the verifier has no account; the name still shows.
+  - **Verifier = player account:** a verifier name that matches a player's Discord name (capitals don't matter) is linked to that account automatically, and it earns the mode's points as a victor (shown as "verifier"). You can also pick the account yourself in the form. If nobody has that name yet, the name just shows, and it links as soon as that player logs in.
   - Inserting or moving a mode shifts the rest of the list.
   - Click a mode on the list to see its **game**, verifier, and every **victor**.
 - **Submissions:** players submit a proof link; approve in Admin → Submissions. Approved completions earn the mode's skill points.
@@ -68,7 +68,7 @@ Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo 
 - **Site:** Admin → Site for name, tagline, logo, Discord invite, About text and the Main/Extended cutoffs (75 / 150).
 
 ## Points
-A completion earns the mode's skill points, and the verifier account earns them too. The leaderboards also show each player's hardest maxmode beaten (highest skill points). RNG (0–10) is shown on each mode as its luck rating. Median/Absolute boards count that list (plus pack rewards for that list); Combined adds both plus "combined only" pack rewards.
+A completion earns the mode's skill points, and the verifier account earns them too. Every whitelisted player appears on the leaderboards, even with 0 points. They also show each player's hardest maxmode beaten (highest skill points). RNG (0–10) is shown on each mode as its luck rating. Median/Absolute boards count that list (plus pack rewards for that list); Combined adds both plus "combined only" pack rewards.
 
 ## Security notes
 - No password, key or secret is in this repo. The admin password is stored only as a salted hash in a Cloudflare secret.

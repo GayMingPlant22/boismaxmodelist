@@ -1,0 +1,16 @@
+name = "maxmode-api"
+main = "worker/src/index.js"
+compatibility_date = "2024-09-23"
+
+[vars]
+SITE_URL = "https://gaymingplant22.github.io/boismaxmodelist/"
+DISCORD_CLIENT_ID = "1579356569479549080"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "maxmode"
+database_id = "3c8e5312-2069-4ffc-823b-95c36eb86690"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "maxmode-images"
