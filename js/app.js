@@ -33,6 +33,16 @@ const titlesOf = uid => S.userTitles.filter(x => x.user_id === uid).map(x => tit
 const titleBadges = uid => titlesOf(uid).map(t => `<span class="badge" style="background:${esc(/^#[0-9a-f]{3,8}$/i.test(t.color) ? t.color : '#ffd166')}" title="${esc(t.description)}">${esc(t.name)}</span>`).join('');
 const thumb = (u, cls = '') => safeUrl(u) ? `<img class="thumb ${cls}" src="${esc(safeUrl(u))}" alt="" loading="lazy">` : `<div class="thumb ph ${cls}">No image</div>`;
 const avatar = p => p?.avatar_url ? `<img src="${esc(safeUrl(p.avatar_url))}" alt="">` : '';
+const groupOf = m => (m.link_id ? S.modes.filter(x => x.link_id === m.link_id) : [m]); // a mode on BOTH lists = 2 linked rows
+const verifierName = m => m.verifier || S.profiles.find(p => p.id === m.verifier_id)?.username || 'Unknown';
+function victorsOf(m) {
+  const ids = new Set(groupOf(m).map(x => x.id)), seen = new Set(), out = [];
+  S.completions.filter(c => c.status === 'approved' && ids.has(c.mode_id)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).forEach(c => {
+    if (seen.has(c.user_id)) return; seen.add(c.user_id);
+    const p = S.profiles.find(x => x.id === c.user_id); if (p) out.push({ p, c });
+  });
+  return out;
+}
 const rngBar = n => `<span class="rng" title="RNG ${n}/10"><span style="width:${n * 10}%"></span></span> ${n}/10`;
 
 /* ---------------- data (Cloudflare Worker API: D1 + R2) ---------------- */
@@ -65,12 +75,19 @@ async function run(promise, okMsg) {
 /* ---------------- scoring ---------------- */
 function computeBoard(kind) {
   const modeById = Object.fromEntries(S.modes.map(m => [m.id, m]));
+  const groups = {}; S.modes.forEach(m => (groups[m.link_id || m.id] ||= []).push(m));
   const users = {};
-  const get = id => (users[id] ||= { id, med: 0, abs: 0, bonus: 0, cm: 0, ca: 0, set: new Set(), packs: 0 });
+  const get = id => (users[id] ||= { id, med: 0, abs: 0, comb: 0, bonus: 0, cm: 0, ca: 0, cc: 0, set: new Set(), done: new Set(), rows: [], packs: 0 });
   S.completions.filter(c => c.status === 'approved').forEach(c => {
     const m = modeById[c.mode_id]; if (!m) return;
-    const u = get(c.user_id); u.set.add(m.id);
-    if (m.list === 'median') { u.med += m.skill_points; u.cm++; } else { u.abs += m.skill_points; u.ca++; }
+    const key = m.link_id || m.id, u = get(c.user_id);
+    if (u.done.has(key)) return; u.done.add(key); // finishing a both-lists mode counts for both lists, once in Combined
+    let top = 0;
+    groups[key].forEach(r => {
+      u.set.add(r.id); u.rows.push(r); top = Math.max(top, r.skill_points);
+      if (r.list === 'median') { u.med += r.skill_points; u.cm++; } else { u.abs += r.skill_points; u.ca++; }
+    });
+    u.comb += top; u.cc++;
   });
   Object.values(users).forEach(u => S.packs.forEach(p => {
     const ids = S.packModes.filter(x => x.pack_id === p.id).map(x => x.mode_id);
@@ -79,15 +96,21 @@ function computeBoard(kind) {
       if (p.list === 'median') u.med += p.reward_points; else if (p.list === 'absolute') u.abs += p.reward_points; else u.bonus += p.reward_points;
     }
   }));
+  const hardest = rows => rows.slice().sort((x, y) => y.skill_points - x.skill_points || x.position - y.position)[0] || null;
   return Object.values(users).map(u => {
-    const pts = kind === 'median' ? u.med : kind === 'absolute' ? u.abs : u.med + u.abs + u.bonus;
-    const cnt = kind === 'median' ? u.cm : kind === 'absolute' ? u.ca : u.cm + u.ca;
-    return { ...u, pts, cnt, profile: S.profiles.find(p => p.id === u.id) };
-  }).filter(u => u.pts > 0 && u.profile).sort((a, b) => b.pts - a.pts);
+    const pts = kind === 'median' ? u.med : kind === 'absolute' ? u.abs : u.comb + u.bonus;
+    const cnt = kind === 'median' ? u.cm : kind === 'absolute' ? u.ca : u.cc;
+    const best = hardest(kind === 'combined' ? u.rows : u.rows.filter(r => r.list === kind));
+    return { ...u, pts, cnt, hardest: best, profile: S.profiles.find(p => p.id === u.id) };
+  }).filter(u => u.pts > 0 && u.profile).sort((x, y) => y.pts - x.pts);
+}
+function doneRowIds(uid) {
+  const keys = new Set(S.completions.filter(c => c.user_id === uid && c.status === 'approved').map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m && (m.link_id || m.id); }).filter(Boolean));
+  return new Set(S.modes.filter(m => keys.has(m.link_id || m.id)).map(m => m.id));
 }
 function packProgress(p, uid) {
   const ids = S.packModes.filter(x => x.pack_id === p.id).map(x => x.mode_id);
-  const done = new Set(S.completions.filter(c => c.user_id === uid && c.status === 'approved').map(c => c.mode_id));
+  const done = doneRowIds(uid);
   return { ids, done, n: ids.filter(i => done.has(i)).length };
 }
 
@@ -131,8 +154,9 @@ function render() {
 /* ---------------- public pages ---------------- */
 function modeRow(m) {
   const { main_cutoff: mc, extended_cutoff: ec } = S.settings;
-  const mine = S.completions.find(c => c.mode_id === m.id && c.user_id === S.user?.id);
-  const cnt = S.completions.filter(c => c.mode_id === m.id && c.status === 'approved').length;
+  const grp = groupOf(m), ids = grp.map(x => x.id), other = grp.find(x => x.id !== m.id);
+  const mine = S.completions.find(c => ids.includes(c.mode_id) && c.user_id === S.user?.id);
+  const victors = victorsOf(m);
   let div = '';
   if (m.position === 1) div = `<div class="divider">Main List (Top ${mc})</div>`;
   else if (m.position === mc + 1) div = `<div class="divider">Extended List (Top ${ec})</div>`;
@@ -140,13 +164,20 @@ function modeRow(m) {
   const submit = !S.user ? '<p class="muted">Log in with Discord to submit completions.</p>'
     : !isMember() ? '<p class="muted">Your account must be whitelisted to submit.</p>'
     : mine ? `<p>Your submission: <span class="badge st-${esc(mine.status)}">${esc(mine.status)}</span></p>`
-    : `<form data-form="submit" data-mode="${esc(m.id)}" class="inline"><input name="proof" type="url" placeholder="Proof video URL" required style="width:300px"><button>Submit completion</button></form>`;
+    : `<form data-form="submit" data-mode="${esc(m.id)}" class="inline"><input name="proof" type="url" placeholder="Proof video URL" required style="width:340px"><button>Submit completion</button></form>`;
   return `${div}<div class="row ${m.position <= 3 ? 'top' + m.position : ''}" data-act="toggle" data-id="${esc(m.id)}">
     <div class="rank">#${m.position}</div>${thumb(m.thumbnail_url)}
-    <div class="info"><div class="name">${esc(m.name)}</div><div class="muted">by ${esc(m.creator || 'Unknown')} · ${cnt} completion${cnt === 1 ? '' : 's'}</div></div>
+    <div class="info"><div class="name">${esc(m.name)}</div><div class="muted sub">Verified by ${esc(verifierName(m))} · ${victors.length} victor${victors.length === 1 ? '' : 's'}</div></div>
     <div class="stats"><div><span class="pts">${m.skill_points}</span> skill pts</div><div>RNG ${rngBar(m.rng)}</div></div></div>
     <div class="detail" id="d-${esc(m.id)}" hidden>
+      <div class="facts">
+        <div class="fact"><div class="k">Game</div><div class="v">${esc(m.game || 'Not set')}</div></div>
+        <div class="fact"><div class="k">Verifier</div><div class="v">${esc(verifierName(m))}</div></div>
+        ${other ? `<div class="fact"><div class="k">Also on</div><div class="v">${LIST[other.list]} #${other.position}</div></div>` : ''}
+      </div>
       ${m.description ? `<p>${esc(m.description)}</p>` : ''}
+      <h3>Victors (${victors.length})</h3>
+      ${victors.length ? `<div class="victors">${victors.map(({ p, c }) => `<a class="victor" href="#/player/${esc(p.id)}">${avatar(p)}${esc(p.username)}${c.proof_url === 'verifier' ? ' <span class="muted">(verifier)</span>' : ''}</a>`).join('')}</div>` : '<p class="muted">No victors yet.</p>'}
       ${safeUrl(m.video_url) ? `<p><a href="${esc(safeUrl(m.video_url))}" target="_blank" rel="noopener noreferrer">Watch video ↗</a></p>` : ''}
       ${submit}</div>`;
 }
@@ -160,8 +191,8 @@ function boardPage(kind) {
   const rows = computeBoard(kind);
   const tab = (k, n) => `<a href="#/leaderboard/${k}" class="${kind === k ? 'on' : ''}">${n}</a>`;
   app.innerHTML = `<div class="pagehead"><h1>Leaderboards</h1><p>Points from approved completions and pack rewards.</p></div><div class="tabs">${tab('combined', 'Combined')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>
-  <div class="card"><table><tr><th>#</th><th>Player</th><th>Modes</th><th>Packs</th><th>Points</th></tr>
-  ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No approved completions yet.</td></tr>'}</table></div>`;
+  <div class="card"><table><tr><th>#</th><th>Player</th><th>Hardest maxmode beaten</th><th>Modes</th><th>Packs</th><th>Points</th></tr>
+  ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.hardest ? `<b>${esc(u.hardest.name)}</b> <span class="muted">(${kind === 'combined' ? LIST[u.hardest.list] + ' ' : ''}#${u.hardest.position} · ${u.hardest.skill_points} pts)</span>` : '—'}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No approved completions yet.</td></tr>'}</table></div>`;
 }
 function packsPage() {
   app.innerHTML = `<div class="pagehead"><h1>Packs</h1><p>Complete every mode in a pack to earn its reward.</p></div>` + (S.packs.map(p => {
@@ -235,14 +266,17 @@ const modeOptions = sel => S.modes.slice().sort((a, b) => a.list.localeCompare(b
 function adminModes() {
   const e = S.editMode || {};
   const rows = ['median', 'absolute'].map(l => `<h3>${LIST[l]}</h3><table><tr><th>#</th><th>Name</th><th>Skill</th><th>RNG</th><th>Move to #</th><th></th></tr>` +
-    modesFor(l).map(m => `<tr><td>${m.position}</td><td>${esc(m.name)}</td><td>${m.skill_points}</td><td>${m.rng}</td>
+    modesFor(l).map(m => `<tr><td>${m.position}</td><td>${esc(m.name)}${m.link_id ? ' <span class="badge">both lists</span>' : ''}</td><td>${m.skill_points}</td><td>${m.rng}</td>
     <td class="inline"><input type="number" min="1" value="${m.position}" id="mv-${esc(m.id)}"><button class="small" data-act="move" data-id="${esc(m.id)}">Go</button></td>
     <td><button class="ghost small" data-act="swap" data-id="${esc(m.id)}">Swap…</button> <button class="ghost small" data-act="editmode" data-id="${esc(m.id)}">Edit</button> <button class="danger small" data-act="delmode" data-id="${esc(m.id)}">Delete</button></td></tr>`).join('') + '</table>').join('');
   return `<div class="card"><h2>${e.id ? 'Edit mode' : 'Add mode'}</h2><form data-form="mode">
   <div class="grid2"><div><label>Name</label><input name="name" required value="${esc(e.name)}"></div>
-  <div><label>Creator</label><input name="creator" value="${esc(e.creator)}"></div>
-  <div><label>List</label><select name="list" ${e.id ? 'disabled' : ''}><option value="median" ${e.list === 'median' ? 'selected' : ''}>Median List</option><option value="absolute" ${e.list === 'absolute' ? 'selected' : ''}>Absolute List</option></select></div>
-  <div><label>Position (# — blank = bottom)</label><input name="position" type="number" min="1" value="${e.id ? e.position : ''}"></div>
+  <div><label>Verifier name</label><input name="verifier" value="${esc(e.verifier)}"></div>
+  <div><label>Verifier account (earns the mode's points)</label><select name="verifier_id"><option value="">— none —</option>${S.profiles.filter(p => p.role !== 'pending').sort((x, y) => x.username.localeCompare(y.username)).map(p => `<option value="${esc(p.id)}" ${e.verifier_id === p.id ? 'selected' : ''}>${esc(p.username)}</option>`).join('')}</select></div>
+  <div><label>Game (shown when the mode is opened)</label><input name="game" value="${esc(e.game)}" placeholder="e.g. Five Nights at Freddy's 2"></div>
+  <div><label>List</label><select name="list" ${e.id ? 'disabled' : ''}><option value="median" ${e.list === 'median' ? 'selected' : ''}>Median List</option><option value="absolute" ${e.list === 'absolute' ? 'selected' : ''}>Absolute List</option>${e.id ? '' : '<option value="both">Both lists</option>'}</select>${e.link_id ? '<div class="muted" style="font-size:13px;margin-top:4px">On both lists — details, verifier and points are shared; position is per list.</div>' : ''}</div>
+  <div class="pos-median" ${(e.list || 'median') === 'absolute' ? 'hidden' : ''}><label>Median position (# — blank = bottom)</label><input name="position_median" type="number" min="1" value="${e.id && e.list === 'median' ? e.position : ''}"></div>
+  <div class="pos-absolute" ${(e.list || 'median') === 'median' ? 'hidden' : ''}><label>Absolute position (# — blank = bottom)</label><input name="position_absolute" type="number" min="1" value="${e.id && e.list === 'absolute' ? e.position : ''}"></div>
   <div><label>Skill points (difficulty)</label><input name="skill_points" type="number" min="0" required value="${e.skill_points ?? ''}"></div>
   <div><label>RNG (0–10)</label><input name="rng" type="number" min="0" max="10" required value="${e.rng ?? 0}"></div>
   <div><label>Thumbnail (paste URL or upload)</label><input name="thumbnail_url" value="${esc(e.thumbnail_url)}"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="thumbnail_url" style="margin-top:6px"></div>
@@ -382,6 +416,13 @@ document.addEventListener('click', async e => {
   if (A[act]) await A[act]();
 });
 
+document.addEventListener('change', e => {
+  const sel = e.target.closest('form[data-form="mode"] select[name="list"]'); if (!sel) return;
+  const f = sel.form;
+  f.querySelector('.pos-median').hidden = sel.value === 'absolute';
+  f.querySelector('.pos-absolute').hidden = sel.value === 'median';
+});
+
 // image upload -> Cloudflare R2 (admin only)
 document.addEventListener('change', async e => {
   const inp = e.target.closest('input[data-upload]'); if (!inp || !inp.files[0]) return;
@@ -414,14 +455,20 @@ document.addEventListener('submit', async e => {
   const d = Object.fromEntries(new FormData(f));
   if (kind === 'mode') {
     const ed = S.editMode;
-    const row = { name: d.name.trim(), creator: d.creator, skill_points: +d.skill_points || 0, rng: Math.min(10, Math.max(0, +d.rng || 0)), thumbnail_url: d.thumbnail_url, video_url: d.video_url, description: d.description };
+    const row = { name: d.name.trim(), verifier: d.verifier, verifier_id: d.verifier_id, game: d.game, skill_points: +d.skill_points || 0, rng: Math.min(10, Math.max(0, +d.rng || 0)), thumbnail_url: d.thumbnail_url, video_url: d.video_url, description: d.description };
     const list = ed?.list || d.list;
     if (ed) {
       if (!await run(patch(`/api/admin/modes/${ed.id}`, row))) return;
-      if (d.position && +d.position !== ed.position && !await run(post(`/api/admin/modes/${ed.id}/move`, { position: +d.position }))) return;
-    } else if (!await run(post('/api/admin/modes', { ...row, list, position: d.position ? +d.position : undefined }))) return;
-    S.clDraft = { list, type: ed ? 'moved' : 'placed', x: row.name }; S.editMode = null;
-    toast(ed ? 'Saved' : 'Mode added — log it in the Changelog tab'); await refresh(); return;
+      const want = +d['position_' + ed.list];
+      if (want && want !== ed.position && !await run(post(`/api/admin/modes/${ed.id}/move`, { position: want }))) return;
+    } else {
+      const body = { ...row, list };
+      if (list === 'both') { body.position_median = +d.position_median || undefined; body.position_absolute = +d.position_absolute || undefined; }
+      else body.position = +d['position_' + list] || undefined;
+      if (!await run(post('/api/admin/modes', body))) return;
+    }
+    S.clDraft = { list: list === 'both' ? 'median' : list, type: ed ? 'moved' : 'placed', x: row.name }; S.editMode = null;
+    toast(ed ? 'Saved' : list === 'both' ? 'Mode added to both lists — log it in the Changelog tab (once per list)' : 'Mode added — log it in the Changelog tab'); await refresh(); return;
   }
   if (kind === 'pack') {
     const row = { name: d.name, description: d.description, reward: d.reward, reward_points: +d.reward_points || 0, list: d.list, thumbnail_url: d.thumbnail_url, modes: [...f.elements.modes.selectedOptions].map(o => o.value) };

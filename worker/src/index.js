@@ -114,13 +114,17 @@ async function discordCallback(req, env, url) {
 async function adminLogin(req, env, me) {
   if (!me) throw new HttpError(401, 'Log in with Discord first');
   const ip = req.headers.get('CF-Connecting-IP') || 'unknown';
-  const since = Date.now() - 15 * 60 * 1000;
-  await env.DB.prepare('DELETE FROM login_attempts WHERE ts < ?').bind(since).run();
-  const tries = await env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ?').bind(ip).first();
-  if (tries.n >= 5) throw new HttpError(429, 'Too many attempts - try again in 15 minutes');
+  // Set the secret DISABLE_ADMIN_LIMIT=1 to switch the attempt limit off; delete it to switch it back on.
+  const limited = env.DISABLE_ADMIN_LIMIT !== '1';
+  if (limited) {
+    const since = Date.now() - 15 * 60 * 1000;
+    await env.DB.prepare('DELETE FROM login_attempts WHERE ts < ?').bind(since).run();
+    const tries = await env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ?').bind(ip).first();
+    if (tries.n >= 5) throw new HttpError(429, 'Too many attempts - try again in 15 minutes');
+  }
   const body = await req.json().catch(() => ({}));
   if (!await checkAdmin(env, body.email, body.password)) {
-    await env.DB.prepare('INSERT INTO login_attempts (ip, ts) VALUES (?, ?)').bind(ip, Date.now()).run();
+    if (limited) await env.DB.prepare('INSERT INTO login_attempts (ip, ts) VALUES (?, ?)').bind(ip, Date.now()).run();
     throw new HttpError(401, 'Wrong email or password');
   }
   await env.DB.prepare('DELETE FROM login_attempts WHERE ip = ?').bind(ip).run();
@@ -170,7 +174,9 @@ async function moveMode(env, id, position) {
 function modeFields(b, partial) {
   const o = {};
   if (!partial || 'name' in b) { o.name = str(b.name, 200); if (!o.name) throw new HttpError(400, 'Name required'); }
-  if ('creator' in b) o.creator = str(b.creator, 200);
+  if ('verifier' in b) o.verifier = str(b.verifier, 200);
+  if ('game' in b) o.game = str(b.game, 200);
+  if ('verifier_id' in b) o.verifier_id = str(b.verifier_id, 64);
   if ('skill_points' in b) o.skill_points = int(b.skill_points, 0, 100000);
   if ('rng' in b) o.rng = int(b.rng, 0, 10);
   for (const k of ['thumbnail_url', 'video_url']) if (k in b) o[k] = link(b[k]);
@@ -193,6 +199,27 @@ async function setPackModes(env, packId, modeIds) {
   await env.DB.batch(stmts);
 }
 
+// A verifier can be linked to a player account; that account then earns the mode's points like any victor.
+async function checkVerifier(env, f) {
+  if (!('verifier_id' in f)) return;
+  if (f.verifier_id && !await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(f.verifier_id).first()) throw new HttpError(400, 'Verifier account not found');
+}
+async function syncVerifier(env, ids, newId, oldId) {
+  const stmts = [];
+  if (oldId && oldId !== newId) for (const id of ids) stmts.push(env.DB.prepare("DELETE FROM completions WHERE user_id = ? AND mode_id = ? AND proof_url = 'verifier'").bind(oldId, id));
+  if (newId) for (const id of ids) stmts.push(env.DB.prepare("INSERT INTO completions (id, user_id, mode_id, proof_url, status, created_at) VALUES (?,?,?,'verifier','approved',?) ON CONFLICT(user_id, mode_id) DO UPDATE SET status = 'approved'").bind(crypto.randomUUID(), newId, id, now()));
+  if (stmts.length) await env.DB.batch(stmts);
+}
+// a mode on BOTH lists is two linked rows that share a link_id
+async function siblings(env, id) {
+  return (await all(env.DB.prepare('SELECT id FROM maxmodes WHERE id = ? OR (link_id IS NOT NULL AND link_id = (SELECT link_id FROM maxmodes WHERE id = ?))').bind(id, id))).map(r => r.id);
+}
+async function updateMany(env, ids, f) {
+  const keys = Object.keys(f); // keys come from modeFields (whitelisted), never straight from the request
+  if (!keys.length || !ids.length) return;
+  await env.DB.prepare(`UPDATE maxmodes SET ${keys.map(k => k + ' = ?').join(', ')} WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...keys.map(k => f[k]), ...ids).run();
+}
+
 async function adminRoute(req, env, url) {
   const [res, id, sub] = url.pathname.split('/').slice(3), m = req.method;
   const b = ['POST', 'PATCH'].includes(m) && res !== 'upload' ? await req.json().catch(() => ({})) : {};
@@ -210,17 +237,32 @@ async function adminRoute(req, env, url) {
 
   if (res === 'modes') {
     if (m === 'POST' && !id) {
-      const list = LISTS.includes(b.list) ? b.list : null; if (!list) throw new HttpError(400, 'Pick a list');
+      const targets = b.list === 'both' ? LISTS : LISTS.includes(b.list) ? [b.list] : null;
+      if (!targets) throw new HttpError(400, 'Pick a list');
       const f = { skill_points: 0, rng: 0, ...modeFields(b, false) };
-      const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM maxmodes WHERE list = ?').bind(list).first()).n;
-      const mid = crypto.randomUUID();
-      const cols = ['id', 'list', 'position', 'created_at', ...Object.keys(f)];
-      await env.DB.prepare(`INSERT INTO maxmodes (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).bind(mid, list, n + 1, now(), ...Object.values(f)).run();
-      if (b.position) await moveMode(env, mid, b.position);
-      return ok({ id: mid });
+      await checkVerifier(env, f);
+      const link = targets.length > 1 ? crypto.randomUUID() : null, ids = [];
+      for (const list of targets) {
+        const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM maxmodes WHERE list = ?').bind(list).first()).n;
+        const mid = crypto.randomUUID(); ids.push(mid);
+        const cols = ['id', 'list', 'position', 'created_at', 'link_id', ...Object.keys(f)];
+        await env.DB.prepare(`INSERT INTO maxmodes (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).bind(mid, list, n + 1, now(), link, ...Object.values(f)).run();
+        const want = b['position_' + list] || (targets.length === 1 ? b.position : null);
+        if (want) await moveMode(env, mid, want);
+      }
+      await syncVerifier(env, ids, f.verifier_id || null, null);
+      return ok({ ids });
     }
     if (m === 'POST' && sub === 'move') { await moveMode(env, id, b.position); return ok(); }
-    if (m === 'PATCH') { await update(env, 'maxmodes', id, modeFields(b, true)); return ok(); }
+    if (m === 'PATCH') {
+      const f = modeFields(b, true); await checkVerifier(env, f);
+      const cur = await env.DB.prepare('SELECT verifier_id FROM maxmodes WHERE id = ?').bind(id).first();
+      if (!cur) throw new HttpError(404, 'Mode not found');
+      const ids = await siblings(env, id); // shared fields update both rows of a both-lists mode
+      await updateMany(env, ids, f);
+      if ('verifier_id' in f) await syncVerifier(env, ids, f.verifier_id, cur.verifier_id);
+      return ok();
+    }
     if (m === 'DELETE') {
       const mode = await env.DB.prepare('SELECT list FROM maxmodes WHERE id = ?').bind(id).first();
       if (!mode) throw new HttpError(404, 'Mode not found');

@@ -26,7 +26,10 @@ INSERT OR IGNORE INTO site_settings (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS maxmodes (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  creator TEXT,
+  verifier TEXT,
+  game TEXT,
+  verifier_id TEXT,
+  link_id TEXT,
   list TEXT NOT NULL CHECK (list IN ('median','absolute')),
   position INTEGER NOT NULL,
   skill_points INTEGER NOT NULL DEFAULT 0,

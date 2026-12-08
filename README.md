@@ -43,6 +43,9 @@ Then set the **secrets** (dashboard → Workers → `maxmode-api` → **Settings
 
 Finally put the Worker's address into `js/config.js` (`API_URL`) and finish the Discord redirect from step 2.
 
+### Updating an existing database (only if you set it up before verifiers/game/both-lists existed)
+Run `worker/migration.sql` once in the D1 console (one statement at a time if it complains) **before** deploying the new Worker. Fresh installs skip this, since `schema.sql` already includes it.
+
 ### 4. Publish the site
 Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo to Cloudflare Pages.) Make sure `SITE_URL` in `wrangler.toml` matches this address exactly.
 
@@ -50,7 +53,11 @@ Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo 
 - **Login popup:** visitors see a Discord login popup on arrival (they can dismiss it and browse).
 - **Waiting list:** new Discord logins land on a waiting page until you click *Whitelist* in **Admin → Users**. Only whitelisted players can submit completions.
 - **Becoming admin:** log in with Discord → **Settings** → *Admin login*. The server checks the email and password and promotes *that Discord account* to admin. The form only works for someone already logged in with Discord, and failed attempts are rate-limited (5 per 15 minutes per IP).
-- **Modes:** Admin → Modes. Name, creator, list, position, **skill points** (difficulty), **RNG 0–10**, thumbnail (paste a URL or **upload** — stored in R2), video, description. Inserting or moving a mode shifts the rest of the list.
+- **Modes:** Admin → Modes. Name, **verifier**, **game**, list, position, **skill points** (difficulty), **RNG 0–10**, thumbnail (paste a URL or **upload** — stored in R2), video, description.
+  - **List = Both lists** adds the mode to the Median and Absolute lists at once, each with its own position. Details, verifier and points are shared, and finishing it counts for both lists (once in Combined).
+  - **Verifier account:** pick a player account and it earns the mode's points as a victor (shown as "verifier" in the victors list). Leave it empty if the verifier has no account; the name still shows.
+  - Inserting or moving a mode shifts the rest of the list.
+  - Click a mode on the list to see its **game**, verifier, and every **victor**.
 - **Submissions:** players submit a proof link; approve in Admin → Submissions. Approved completions earn the mode's skill points.
 - **Packs:** pick modes, a reward text and optional reward points; finishing every mode completes the pack and awards the points.
 - **Changelog:** pick Placed / Moved / Swapped, type mode X, **Auto-fill**, **Generate text**, edit, post. It produces e.g.
@@ -61,7 +68,7 @@ Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo 
 - **Site:** Admin → Site for name, tagline, logo, Discord invite, About text and the Main/Extended cutoffs (75 / 150).
 
 ## Points
-A completion earns the mode's skill points. RNG (0–10) is shown on each mode as its luck rating. Median/Absolute boards count that list (plus pack rewards for that list); Combined adds both plus "combined only" pack rewards.
+A completion earns the mode's skill points, and the verifier account earns them too. The leaderboards also show each player's hardest maxmode beaten (highest skill points). RNG (0–10) is shown on each mode as its luck rating. Median/Absolute boards count that list (plus pack rewards for that list); Combined adds both plus "combined only" pack rewards.
 
 ## Security notes
 - No password, key or secret is in this repo. The admin password is stored only as a salted hash in a Cloudflare secret.
