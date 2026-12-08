@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS site_settings (
   about TEXT DEFAULT 'Welcome to the list!',
   discord_invite TEXT,
   main_cutoff INTEGER NOT NULL DEFAULT 75,
-  extended_cutoff INTEGER NOT NULL DEFAULT 150
+  extended_cutoff INTEGER NOT NULL DEFAULT 150,
+  top_points INTEGER NOT NULL DEFAULT 2000,
+  decay_percent REAL NOT NULL DEFAULT 3
 );
 INSERT OR IGNORE INTO site_settings (id) VALUES (1);
 
@@ -32,7 +34,8 @@ CREATE TABLE IF NOT EXISTS maxmodes (
   link_id TEXT,
   list TEXT NOT NULL CHECK (list IN ('median','absolute')),
   position INTEGER NOT NULL,
-  skill_points INTEGER NOT NULL DEFAULT 0,
+  skill_points INTEGER NOT NULL DEFAULT 0, -- no longer used; points come from the position (see points_override)
+  points_override INTEGER,
   rng INTEGER NOT NULL DEFAULT 0 CHECK (rng BETWEEN 0 AND 10),
   thumbnail_url TEXT,
   video_url TEXT,

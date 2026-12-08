@@ -44,7 +44,9 @@ Then set the **secrets** (dashboard → Workers → `maxmode-api` → **Settings
 Finally put the Worker's address into `js/config.js` (`API_URL`) and finish the Discord redirect from step 2.
 
 ### Updating an existing database (only if you set it up before verifiers/game/both-lists existed)
-Run `worker/migration.sql` once in the D1 console (one statement at a time if it complains) **before** deploying the new Worker. Fresh installs skip this, since `schema.sql` already includes it.
+Run these in the D1 console **before** deploying the new Worker, one statement at a time if it complains, and only the ones you haven't run yet. Fresh installs skip this, since `schema.sql` already includes everything.
+1. `worker/migration.sql` (verifiers, game, both-lists)
+2. `worker/migration-2.sql` (automatic points)
 
 ### 4. Publish the site
 Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo to Cloudflare Pages.) Make sure `SITE_URL` in `wrangler.toml` matches this address exactly.
@@ -53,7 +55,7 @@ Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo 
 - **Login popup:** visitors see a Discord login popup on arrival (they can dismiss it and browse).
 - **Waiting list:** new Discord logins land on a waiting page until you click *Whitelist* in **Admin → Users**. Only whitelisted players can submit completions.
 - **Becoming admin:** log in with Discord → **Settings** → *Admin login*. The server checks the email and password and promotes *that Discord account* to admin. The form only works for someone already logged in with Discord, and failed attempts are rate-limited (5 per 15 minutes per IP).
-- **Modes:** Admin → Modes. Name, **verifier**, **game**, list, position, **skill points** (difficulty), **RNG 0–10**, thumbnail (paste a URL or **upload** — stored in R2), video, description.
+- **Modes:** Admin → Modes. Name, **verifier**, **game**, list, position, **skill points override** (optional), **RNG 0–10**, thumbnail (paste a URL or **upload** — stored in R2), video, description.
   - **List = Both lists** adds the mode to the Median and Absolute lists at once, each with its own position. Details, verifier and points are shared, and finishing it counts for both lists (once in Combined).
   - **Verifier = player account:** a verifier name that matches a player's Discord name (capitals don't matter) is linked to that account automatically, and it earns the mode's points as a victor (shown as "verifier"). You can also pick the account yourself in the form. If nobody has that name yet, the name just shows, and it links as soon as that player logs in.
   - Inserting or moving a mode shifts the rest of the list.
@@ -68,7 +70,11 @@ Repo **Settings → Pages** → deploy from `main` / root. (Or connect the repo 
 - **Site:** Admin → Site for name, tagline, logo, Discord invite, About text and the Main/Extended cutoffs (75 / 150).
 
 ## Points
-A completion earns the mode's skill points, and the verifier account earns them too. Every whitelisted player appears on the leaderboards, even with 0 points. They also show each player's hardest maxmode beaten (highest skill points). RNG (0–10) is shown on each mode as its luck rating. Median/Absolute boards count that list (plus pack rewards for that list); Combined adds both plus "combined only" pack rewards.
+Points come from the position on each list: **#1 = 2000**, and every place below is **3% lower** than the one above (#2 = 1940, #3 = 1882, #4 = 1825…). Change the 2000 and the 3% under Admin → Site.
+
+To give one mode a different number, type it into **Skill points override** when editing the mode (leave it blank for automatic). Only that mode changes. Its neighbours keep whatever their own positions give them. An override stays with the mode if it moves, and clearing the box puts it back on the automatic value.
+
+A completion earns the mode's points, and so does the verifier account. Every whitelisted player appears on the leaderboards, even with 0 points, together with their hardest maxmode beaten (the one worth the most points). Median/Absolute boards count that list (plus pack rewards for that list); Combined counts a both-lists mode once, plus "combined only" pack rewards. RNG (0–10) is shown on each mode as its luck rating and doesn't change the points.
 
 ## Security notes
 - No password, key or secret is in this repo. The admin password is stored only as a salted hash in a Cloudflare secret.

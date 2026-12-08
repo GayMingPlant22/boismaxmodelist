@@ -177,7 +177,8 @@ function modeFields(b, partial) {
   if ('verifier' in b) o.verifier = str(b.verifier, 200);
   if ('game' in b) o.game = str(b.game, 200);
   if ('verifier_id' in b) o.verifier_id = str(b.verifier_id, 64);
-  if ('skill_points' in b) o.skill_points = int(b.skill_points, 0, 100000);
+  // blank = automatic (worked out from the position); a number = manual override for this mode only
+  if ('points_override' in b) o.points_override = (b.points_override === '' || b.points_override == null) ? null : int(b.points_override, 0, 1000000);
   if ('rng' in b) o.rng = int(b.rng, 0, 10);
   for (const k of ['thumbnail_url', 'video_url']) if (k in b) o[k] = link(b[k]);
   if ('description' in b) o.description = str(b.description, 2000);
@@ -328,7 +329,8 @@ async function adminRoute(req, env, url) {
     const f = {
       site_name: str(b.site_name, 100) || 'Max Mode List', tagline: str(b.tagline, 200), logo_url: link(b.logo_url),
       about: str(b.about, 5000), discord_invite: link(b.discord_invite),
-      main_cutoff: int(b.main_cutoff, 1, 1000), extended_cutoff: int(b.extended_cutoff, 1, 2000)
+      main_cutoff: int(b.main_cutoff, 1, 1000), extended_cutoff: int(b.extended_cutoff, 1, 2000),
+      top_points: int(b.top_points, 1, 1000000), decay_percent: Math.min(50, Math.max(0, Math.round((+b.decay_percent || 0) * 100) / 100))
     };
     await update(env, 'site_settings', 1, f); return ok();
   }

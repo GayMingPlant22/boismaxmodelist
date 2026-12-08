@@ -11,7 +11,7 @@ const app = $('#app');
 
 const S = {
   user: null, profile: null,
-  settings: { site_name: 'Max Mode List', main_cutoff: 75, extended_cutoff: 150 },
+  settings: { site_name: 'Max Mode List', main_cutoff: 75, extended_cutoff: 150, top_points: 2000, decay_percent: 3 },
   eff: [], modes: [], packs: [], packModes: [], changelog: [], titles: [], userTitles: [], completions: [], profiles: [],
   adminTab: 'modes', editMode: null, editPack: null, clDraft: null
 };
@@ -50,6 +50,10 @@ function victorsOf(m) {
   });
   return out;
 }
+// Points come from the position: #1 = top_points (2000), each place below is decay_percent (3%) lower.
+// A mode's own override replaces its number only - neighbours keep what the position gives them.
+const autoPoints = pos => Math.round((S.settings.top_points || 2000) * Math.pow(1 - (S.settings.decay_percent ?? 3) / 100, Math.max(1, pos) - 1));
+const pointsOf = m => (m.points_override != null ? m.points_override : autoPoints(m.position));
 const rngBar = n => `<span class="rng" title="RNG ${n}/10"><span style="width:${n * 10}%"></span></span> ${n}/10`;
 
 /* ---------------- data (Cloudflare Worker API: D1 + R2) ---------------- */
@@ -93,8 +97,8 @@ function computeBoard(kind) {
     if (u.done.has(key)) return; u.done.add(key); // finishing a both-lists mode counts for both lists, once in Combined
     let top = 0;
     groups[key].forEach(r => {
-      u.set.add(r.id); u.rows.push(r); top = Math.max(top, r.skill_points);
-      if (r.list === 'median') { u.med += r.skill_points; u.cm++; } else { u.abs += r.skill_points; u.ca++; }
+      u.set.add(r.id); u.rows.push(r); top = Math.max(top, pointsOf(r));
+      if (r.list === 'median') { u.med += pointsOf(r); u.cm++; } else { u.abs += pointsOf(r); u.ca++; }
     });
     u.comb += top; u.cc++;
   });
@@ -105,7 +109,7 @@ function computeBoard(kind) {
       if (p.list === 'median') u.med += p.reward_points; else if (p.list === 'absolute') u.abs += p.reward_points; else u.bonus += p.reward_points;
     }
   }));
-  const hardest = rows => rows.slice().sort((x, y) => y.skill_points - x.skill_points || x.position - y.position)[0] || null;
+  const hardest = rows => rows.slice().sort((x, y) => pointsOf(y) - pointsOf(x) || x.position - y.position)[0] || null;
   return Object.values(users).map(u => {
     const pts = kind === 'median' ? u.med : kind === 'absolute' ? u.abs : u.comb + u.bonus;
     const cnt = kind === 'median' ? u.cm : kind === 'absolute' ? u.ca : u.cc;
@@ -177,7 +181,7 @@ function modeRow(m) {
   return `${div}<div class="row ${m.position <= 3 ? 'top' + m.position : ''}" data-act="toggle" data-id="${esc(m.id)}">
     <div class="rank">#${m.position}</div>${thumb(m.thumbnail_url)}
     <div class="info"><div class="name">${esc(m.name)}</div><div class="muted sub">Verified by ${esc(verifierName(m))} · ${victors.length} victor${victors.length === 1 ? '' : 's'}</div></div>
-    <div class="stats"><div><span class="pts">${m.skill_points}</span> skill pts</div><div>RNG ${rngBar(m.rng)}</div></div></div>
+    <div class="stats"><div><span class="pts">${pointsOf(m)}</span> skill pts</div><div>RNG ${rngBar(m.rng)}</div></div></div>
     <div class="detail" id="d-${esc(m.id)}" hidden>
       <div class="facts">
         <div class="fact"><div class="k">Game</div><div class="v">${esc(m.game || 'Not set')}</div></div>
@@ -201,7 +205,7 @@ function boardPage(kind) {
   const tab = (k, n) => `<a href="#/leaderboard/${k}" class="${kind === k ? 'on' : ''}">${n}</a>`;
   app.innerHTML = `<div class="pagehead"><h1>Leaderboards</h1><p>Points from approved completions and pack rewards.</p></div><div class="tabs">${tab('combined', 'Combined')}${tab('median', 'Median List')}${tab('absolute', 'Absolute List')}</div>
   <div class="card"><table><tr><th>#</th><th>Player</th><th>Hardest maxmode beaten</th><th>Modes</th><th>Packs</th><th>Points</th></tr>
-  ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.hardest ? `<b>${esc(u.hardest.name)}</b> <span class="muted">(${kind === 'combined' ? LIST[u.hardest.list] + ' ' : ''}#${u.hardest.position} · ${u.hardest.skill_points} pts)</span>` : '—'}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No whitelisted players yet.</td></tr>'}</table></div>`;
+  ${rows.map((u, i) => `<tr><td class="lb-rank">${i + 1}</td><td><a class="who" href="#/player/${esc(u.id)}">${avatar(u.profile)}${esc(u.profile.username)}</a>${titleBadges(u.id)}</td><td>${u.hardest ? `<b>${esc(u.hardest.name)}</b> <span class="muted">(${kind === 'combined' ? LIST[u.hardest.list] + ' ' : ''}#${u.hardest.position} · ${pointsOf(u.hardest)} pts)</span>` : '—'}</td><td>${u.cnt}</td><td>${u.packs}</td><td class="pts">${u.pts}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No whitelisted players yet.</td></tr>'}</table></div>`;
 }
 function packsPage() {
   app.innerHTML = `<div class="pagehead"><h1>Packs</h1><p>Complete every mode in a pack to earn its reward.</p></div>` + (S.packs.map(p => {
@@ -232,7 +236,7 @@ function playerPage(id) {
   const mine = S.eff.filter(c => c.user_id === id && (c.status === 'approved' || id === S.user?.id));
   app.innerHTML = `<div class="card"><div class="who"><h1>${avatar(p)} ${esc(p.username)}</h1>${titleBadges(id)}</div>
   <p><span class="pts">${row?.pts || 0}</span> total points · ${row?.cnt || 0} modes · ${row?.packs || 0} packs</p></div>
-  <h2>Completions</h2>` + (mine.map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m ? `<div class="cl ${esc(m.list)}">${esc(m.name)} <span class="muted">(${LIST[m.list]} #${m.position}, ${m.skill_points} pts)</span> <span class="badge st-${esc(c.status)}">${esc(c.status)}</span> ${c.proof_url === 'verifier' ? '<span class="muted">(verifier)</span>' : `<a href="${esc(safeUrl(c.proof_url))}" target="_blank" rel="noopener noreferrer">proof ↗</a>`}</div>` : ''; }).join('') || '<p class="muted">None yet.</p>');
+  <h2>Completions</h2>` + (mine.map(c => { const m = S.modes.find(x => x.id === c.mode_id); return m ? `<div class="cl ${esc(m.list)}">${esc(m.name)} <span class="muted">(${LIST[m.list]} #${m.position}, ${pointsOf(m)} pts)</span> <span class="badge st-${esc(c.status)}">${esc(c.status)}</span> ${c.proof_url === 'verifier' ? '<span class="muted">(verifier)</span>' : `<a href="${esc(safeUrl(c.proof_url))}" target="_blank" rel="noopener noreferrer">proof ↗</a>`}</div>` : ''; }).join('') || '<p class="muted">None yet.</p>');
 }
 function waitingPage() {
   if (!S.user) { location.hash = '#/median'; return; }
@@ -275,7 +279,7 @@ const modeOptions = sel => S.modes.slice().sort((a, b) => a.list.localeCompare(b
 function adminModes() {
   const e = S.editMode || {};
   const rows = ['median', 'absolute'].map(l => `<h3>${LIST[l]}</h3><table><tr><th>#</th><th>Name</th><th>Skill</th><th>RNG</th><th>Move to #</th><th></th></tr>` +
-    modesFor(l).map(m => `<tr><td>${m.position}</td><td>${esc(m.name)}${m.link_id ? ' <span class="badge">both lists</span>' : ''}</td><td>${m.skill_points}</td><td>${m.rng}</td>
+    modesFor(l).map(m => `<tr><td>${m.position}</td><td>${esc(m.name)}${m.link_id ? ' <span class="badge">both lists</span>' : ''}</td><td>${pointsOf(m)}${m.points_override != null ? ' <span class="badge">manual</span>' : ''}</td><td>${m.rng}</td>
     <td class="inline"><input type="number" min="1" value="${m.position}" id="mv-${esc(m.id)}"><button class="small" data-act="move" data-id="${esc(m.id)}">Go</button></td>
     <td><button class="ghost small" data-act="swap" data-id="${esc(m.id)}">Swap…</button> <button class="ghost small" data-act="editmode" data-id="${esc(m.id)}">Edit</button> <button class="danger small" data-act="delmode" data-id="${esc(m.id)}">Delete</button></td></tr>`).join('') + '</table>').join('');
   return `<div class="card"><h2>${e.id ? 'Edit mode' : 'Add mode'}</h2><form data-form="mode">
@@ -286,7 +290,7 @@ function adminModes() {
   <div><label>List</label><select name="list" ${e.id ? 'disabled' : ''}><option value="median" ${e.list === 'median' ? 'selected' : ''}>Median List</option><option value="absolute" ${e.list === 'absolute' ? 'selected' : ''}>Absolute List</option>${e.id ? '' : '<option value="both">Both lists</option>'}</select>${e.link_id ? '<div class="muted" style="font-size:13px;margin-top:4px">On both lists — details, verifier and points are shared; position is per list.</div>' : ''}</div>
   <div class="pos-median" ${(e.list || 'median') === 'absolute' ? 'hidden' : ''}><label>Median position (# — blank = bottom)</label><input name="position_median" type="number" min="1" value="${e.id && e.list === 'median' ? e.position : ''}"></div>
   <div class="pos-absolute" ${(e.list || 'median') === 'median' ? 'hidden' : ''}><label>Absolute position (# — blank = bottom)</label><input name="position_absolute" type="number" min="1" value="${e.id && e.list === 'absolute' ? e.position : ''}"></div>
-  <div><label>Skill points (difficulty)</label><input name="skill_points" type="number" min="0" required value="${e.skill_points ?? ''}"></div>
+  <div><label>Skill points override (blank = automatic)</label><input name="points_override" type="number" min="0" value="${e.points_override ?? ''}" placeholder="${e.id ? 'automatic: ' + autoPoints(e.position) : 'automatic from its position'}"><div class="muted" style="font-size:13px;margin-top:4px">Automatic = ${S.settings.top_points} for #1, ${S.settings.decay_percent}% lower each place. Setting a number changes only this mode.</div></div>
   <div><label>RNG (0–10)</label><input name="rng" type="number" min="0" max="10" required value="${e.rng ?? 0}"></div>
   <div><label>Thumbnail (paste URL or upload)</label><input name="thumbnail_url" value="${esc(e.thumbnail_url)}"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="thumbnail_url" style="margin-top:6px"></div>
   <div><label>Video URL</label><input name="video_url" value="${esc(e.video_url)}"></div></div>
@@ -372,7 +376,9 @@ function adminSettings() {
   <div><label>Logo (paste URL or upload)</label><input name="logo_url" value="${esc(s.logo_url)}"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-upload="logo_url" style="margin-top:6px"></div>
   <div><label>Discord invite URL</label><input name="discord_invite" value="${esc(s.discord_invite)}"></div>
   <div><label>Main List cutoff (Top …)</label><input name="main_cutoff" type="number" min="1" value="${s.main_cutoff}"></div>
-  <div><label>Extended List cutoff (Top …)</label><input name="extended_cutoff" type="number" min="1" value="${s.extended_cutoff}"></div></div>
+  <div><label>Extended List cutoff (Top …)</label><input name="extended_cutoff" type="number" min="1" value="${s.extended_cutoff}"></div>
+  <div><label>Points for #1</label><input name="top_points" type="number" min="1" value="${s.top_points}"></div>
+  <div><label>Drop per place (%)</label><input name="decay_percent" type="number" min="0" max="50" step="0.1" value="${s.decay_percent}"></div></div>
   <label>About text</label><textarea name="about">${esc(s.about)}</textarea><p><button>Save</button></p></form></div>`;
 }
 
@@ -464,7 +470,7 @@ document.addEventListener('submit', async e => {
   const d = Object.fromEntries(new FormData(f));
   if (kind === 'mode') {
     const ed = S.editMode;
-    const row = { name: d.name.trim(), verifier: d.verifier, verifier_id: d.verifier_id, game: d.game, skill_points: +d.skill_points || 0, rng: Math.min(10, Math.max(0, +d.rng || 0)), thumbnail_url: d.thumbnail_url, video_url: d.video_url, description: d.description };
+    const row = { name: d.name.trim(), verifier: d.verifier, verifier_id: d.verifier_id, game: d.game, points_override: d.points_override, rng: Math.min(10, Math.max(0, +d.rng || 0)), thumbnail_url: d.thumbnail_url, video_url: d.video_url, description: d.description };
     const list = ed?.list || d.list;
     if (ed) {
       if (!await run(patch(`/api/admin/modes/${ed.id}`, row))) return;
@@ -490,7 +496,7 @@ document.addEventListener('submit', async e => {
   }
   if (kind === 'title') { if (await run(post('/api/admin/titles', { name: d.name, color: d.color, description: d.description }), 'Title added')) await refresh(); return; }
   if (kind === 'settings') {
-    if (await run(patch('/api/admin/settings', { site_name: d.site_name, tagline: d.tagline, logo_url: d.logo_url, discord_invite: d.discord_invite, about: d.about, main_cutoff: +d.main_cutoff || 75, extended_cutoff: +d.extended_cutoff || 150 }), 'Saved')) await refresh();
+    if (await run(patch('/api/admin/settings', { site_name: d.site_name, tagline: d.tagline, logo_url: d.logo_url, discord_invite: d.discord_invite, about: d.about, main_cutoff: +d.main_cutoff || 75, extended_cutoff: +d.extended_cutoff || 150, top_points: +d.top_points || 2000, decay_percent: d.decay_percent === '' ? 3 : +d.decay_percent }), 'Saved')) await refresh();
   }
 });
 
